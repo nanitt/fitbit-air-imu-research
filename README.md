@@ -70,9 +70,23 @@ All of the following was performed against the owner's own Fitbit Air over the p
 
 A repeatable procedure reaches a DTLS-ready secure session: connect the band, open Golden Gate, briefly release the phone's Bluetooth so the band accepts the host. This confirms the limitation that follows is **not** a failure to connect or authenticate at the BOOTSTRAP level — the link works.
 
-### 4.2 Numeric endpoint sweep: only one route answers
+### 4.2 The MobileData endpoint map is a closed set — and an early sweep of it was flawed
 
-CoAP GET requests were issued across the numeric endpoint space `/md/0` through `/md/1023`. **Only `/md/606` responds** (it is a `DeviceInfo` alias — battery and device identity, confirmed against independent implementations). No route in that space returns motion data.
+An early experiment issued CoAP GET requests across a *decimal* endpoint range (`/md/0`–`/md/1023`), and only `/md/606` answered. **That sweep was methodologically invalid and is retracted as evidence.** The band's MobileData resources are addressed in **hexadecimal** — the companion app builds every path as `"/md/" + hex(protocolId)` — so a decimal sweep probes mostly non-existent paths and matches a real one only by coincidence (decimal `606` happens to equal hex `606` = `DeviceInfo`).
+
+The map does not need brute-forcing; it is enumerable directly and is a **closed set of eleven resources**, every ID verified:
+
+| Protocol ID (dec) | Path (hex) | Resource |
+|---|---|---|
+| 1542 | `/md/606` | DeviceInfo |
+| 3586 | `/md/e02` | TrackerCommands |
+| 14081–14085 | `/md/3701`–`/md/3705` | Wi-Fi access-point commands |
+| 15104 | `/md/3b00` → `nfc/result` | NFC result |
+| 15618 | `/md/3d02` | App-lifecycle event |
+| 329218 | `/md/50602` | Interactive large-data transfer |
+| 330240 | `/md/50a00` → `nfc/command` | NFC command |
+
+There is no motion, sample, or stream resource anywhere in the set. (CoAP GET is also the wrong method for the command resources, which are POST-driven — a further reason the original sweep could only have returned negatives.)
 
 ### 4.3 Stillness-vs-motion captures: no motion-correlated traffic
 
@@ -134,6 +148,14 @@ A natural next thought is that the locked **MobileData** context (which returns 
 
 ---
 
+## 6.1 Why an on-device app is not a workaround either
+
+The obvious next idea is: skip the radio protocol entirely and run code *on the watch* that reads the sensor directly. The Fitbit OS SDK does expose a real on-device **`Accelerometer`** sensor — three axes (x/y/z), a **default 100 Hz** sample rate, batched readings — plus a gyroscope class, available to apps and clock faces. On a device that runs apps, that is exactly the raw stream this project wants.
+
+The Fitbit Air does not run apps. It is a **screenless band with no app or clock-face platform**: there is no on-device app runtime to host SDK code, no sideloading path, and nothing to execute the sensor API against. The SDK's app model only ever targeted the smartwatch class (Ionic, Versa, Sense). On top of that, Google is **retiring third-party apps and clock faces from the Fitbit Gallery entirely on November 28, 2026**, and the device SDK and its sample apps have been archived. So the one documented interface that genuinely yields raw 100 Hz accelerometer data on Fitbit hardware cannot be reached on this device: the hardware class never supported it, and the platform is being wound down regardless.
+
+---
+
 ## 7. Why the sensor is present but the data is not
 
 The accelerometer is an **internal ingredient**, not an **output**:
@@ -157,18 +179,21 @@ Analogy: a car engine has dozens of sensors firing thousands of times a second, 
 In the interest of honest scope:
 
 - The FCC internal-photo exhibits (documents 9148325, 9148326, 23 pages) were obtained and reviewed. The boards are visible, but **the IMU and main processor could not be confidently identified** at the available resolution; a small package possibly reads `14586` (a Dialog/Renesas DA14586 BLE SoC candidate — unconfirmed). No chip identity is asserted.
-- **No device firmware image was obtained.** A reachable raw path cannot be ruled out *inside the firmware binary* without disassembling it — but nothing in the band's exposed command vocabulary, the capability catalog, or the companion app points to one, and the only accelerometer-tagged telemetry that exists is scalar diagnostics.
+- **The periodic sync "megadump" was not opened.** On current Fitbit hardware this upload is an **encrypted (AES-128-EAX), compressed (FastLZ) container** whose key lives only on the tracker and Fitbit's servers; independent projects (Gadgetbridge) have reconstructed the container framing but not the key, so its body cannot be read offline. Academic reverse-engineering of *older* trackers found the dump carried only **derived per-minute activity summaries**, never raw accelerometer samples — but with the modern body encrypted, "derived-only" is something this investigation **cannot prove**. It is an unopened box, gated by the same per-device server key as §6.
+- **The `TrackerCommands` opcode space was not enumerated.** That resource (`/md/e02`) is a generic `{code, payload}` dispatcher; the opcodes are defined firmware-side and are opaque to the companion app. Blindly firing codes at the band was out of scope (risk, and the project's no-undocumented-writes rule). It therefore remains formally unmapped — no positive evidence of a raw path, and no way to rule one out without either firmware disassembly or command fuzzing.
+- **No device firmware image was obtained.** A reachable raw path cannot be ruled out *inside the firmware binary* without disassembling it — but nothing in the band's exposed command vocabulary, the capability catalog, or the companion app points to one, and the only accelerometer-tagged telemetry that exists is scalar diagnostics. No provenance-verified GW9C8 image is publicly available, and the OTA update that might carry one had not appeared during this work.
 - No factory reset, unpairing, firmware modification, credential extraction, or authentication bypass was performed.
 
 ---
 
 ## 9. What would remain (and why it is not recommended)
 
-The only theoretical path left is **reverse-engineering the firmware binary** to hunt for a dormant raw path. This is not recommended:
+Two theoretical paths remain, both behind the device's own firmware and neither recommended:
 
-- It requires a provenance-verified GW9C8 firmware image, which is not available.
-- It is a very large effort with real risk to the device.
-- The prior probability that a usable *and reachable* raw path exists is low, given §4–§5.
+- **Reverse-engineering the firmware binary** to hunt for a dormant raw path. Requires a provenance-verified GW9C8 image (not publicly available), is a very large effort with real risk to the device, and carries a low prior that a usable *and reachable* raw path even exists, given §4–§6.
+- **Enumerating the `TrackerCommands` opcode space** by sending codes to the live band and observing responses. This is command fuzzing against undocumented firmware entry points — it risks undefined device states, has no positive evidence a motion opcode exists, and was deliberately left out of scope.
+
+Both are "the raw path, if any, lives only inside the firmware" — a statement about where to dig, not evidence that anything is there.
 
 For the original goal — golf-swing analysis — the evidence points elsewhere: a purpose-built sensor that is *designed* to stream raw inertial data at 100–200 Hz+ is the correct instrument. The Air is an excellent heart-rate and activity device; it is not a raw-motion instrument, and no amount of client-side effort can make it one.
 
